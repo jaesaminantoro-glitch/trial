@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Time Study - Multi Mode</title>
+<style>
+:root{--bg:#f3f6fb;--card:#fff;--ink:#172033;--muted:#667085;--line:#e4e9f1;--blue:#2563eb;--green:#16834a;--red:#dc2626}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 Arial,sans-serif}
+header{background:#14213d;color:white;padding:18px 22px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+h1{font-size:21px;margin:0}header small{color:#cbd5e1}.wrap{max-width:1500px;margin:auto;padding:18px}
+.toolbar,.panel,.machine{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:14px}
+.toolbar{display:flex;gap:9px;flex-wrap:wrap;align-items:end}.field{display:flex;flex-direction:column;gap:5px;min-width:130px;flex:1}
+label{font-size:12px;color:var(--muted);font-weight:700}input{width:100%;border:1px solid #ccd5e1;border-radius:7px;padding:9px;font:inherit;min-width:0}
+button{border:0;border-radius:8px;padding:9px 13px;font-weight:700;cursor:pointer;background:#e8eef8;color:#1e293b}
+button.primary{background:var(--blue);color:white}button.green{background:var(--green);color:white}button.red{background:var(--red);color:white}button:disabled{opacity:.45;cursor:not-allowed}
+.machines{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px;align-items:start}
+.machine{margin:0;min-width:0;cursor:pointer}.machine.active{outline:2px solid #60a5fa}
+.machine-head{display:flex;justify-content:space-between;gap:8px;align-items:center;margin-bottom:10px}
+.machine h2{font-size:17px;margin:0}.sub{color:var(--muted);font-size:12px}
+.time{font-size:38px;font-weight:800;letter-spacing:1px;text-align:center;padding:12px 0;font-variant-numeric:tabular-nums}
+.controls{display:flex;gap:7px;justify-content:center;flex-wrap:wrap}.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:7px;margin:12px 0}
+.stat{background:#f5f7fb;border-radius:8px;padding:8px;text-align:center}.stat b{display:block;font-size:17px}.stat span{font-size:11px;color:var(--muted)}
+.machine-fields{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}
+.machine-fields .wide{grid-column:1/-1}
+.table-wrap{overflow:auto;margin-top:10px}table{border-collapse:collapse;width:100%;font-size:12px;white-space:nowrap}th,td{border:1px solid var(--line);padding:7px 9px;text-align:center}th{background:#edf2f8}td:first-child,th:first-child{text-align:left}
+.section-title{font-size:16px;margin:0 0 8px}.muted{color:var(--muted)}.pill{font-size:11px;background:#eaf2ff;color:#1d4ed8;border-radius:20px;padding:4px 8px}
+.empty{text-align:center;color:var(--muted);padding:18px}.footer{font-size:12px;color:var(--muted);padding:8px 2px}
+@media(max-width:600px){.wrap{padding:10px}.time{font-size:32px}.machine-fields{grid-template-columns:1fr 1fr}header{padding:15px}}
+</style>
+</head>
+<body>
+<header>
+  <div><h1>TIME STUDY – MULTI MODE</h1><small>Industrial Engineering · Pengamatan multi-mesin</small></div>
+  <div class="pill">Data tersimpan lokal di browser</div>
+</header>
+<main class="wrap">
+  <section class="toolbar">
+    <div class="field"><label>LINE</label><input id="line" placeholder="Contoh: Line 1"></div>
+    <div class="field"><label>MODEL</label><input id="model" placeholder="Nama model"></div>
+    <div class="field"><label>OBSERVER</label><input id="observer" placeholder="Nama pengamat"></div>
+    <button class="primary" id="addMachine">＋ Tambah Mesin</button>
+    <button class="green" id="exportBtn">Export Excel (.xlsx)</button>
+    <button id="clearBtn">Hapus Semua Data</button>
+  </section>
+
+  <section class="panel">
+    <h3 class="section-title">Petunjuk penggunaan</h3>
+    <div class="muted">Pilih kartu mesin, lalu tekan START untuk mulai mengukur. Tekan LAP setiap elemen proses selesai. STOP menyimpan satu cycle. Tombol Space = Start/Stop pada mesin yang sedang dipilih. Data tersimpan otomatis di browser ini.</div>
+  </section>
+
+  <section id="machines" class="machines"></section>
+
+  <section class="panel" style="margin-top:14px">
+    <h3 class="section-title">Ringkasan Pengamatan</h3>
+    <div class="table-wrap"><table id="summaryTable"><thead><tr><th>Mesin</th><th>SOP / Proses</th><th>Cycle</th><th>Average CT (s)</th><th>Min (s)</th><th>Max (s)</th><th>NG</th><th>NG Rate</th><th>Allowance</th><th>Standard Time (s)</th><th>Capacity 1 Machine (UPH)</th></tr></thead><tbody></tbody></table></div>
+  </section>
+  <div class="footer">Catatan: Standard Time = Average CT × (1 + allowance). Capacity = 3.600 ÷ Standard Time. Sesuaikan allowance dan definisi CT dengan standar IE di tempat kerja.</div>
+</main>
+<script>
+const STORE_KEY = "ie_time_study_v1";
+let machines = [];
+let activeId = null;
+let tickHandle = null;
+const $ = id => document.getElementById(id);
+const now = () => performance.now();
+const fmt = n => (Number(n)||0).toFixed(2);
+const elapsed = m => m.running ? (m.elapsedBefore + (now()-m.startedAt)/1000) : m.elapsedBefore;
+
+function save(){
+  const payload={line:$("line").value,model:$("model").value,observer:$("observer").value,machines:machines.map(m=>({...m,startedAt:null,running:false,elapsedBefore:0}))};
+  // Simpan data pengamatan; timer yang sedang berjalan tidak dipulihkan setelah browser ditutup.
+  localStorage.setItem(STORE_KEY,JSON.stringify(payload));
+}
+function load(){
+  try{
+    const d=JSON.parse(localStorage.getItem(STORE_KEY)||"{}");
+    $("line").value=d.line||"";$("model").value=d.model||"";$("observer").value=d.observer||"";
+    machines=Array.isArray(d.machines)?d.machines:[];
+  }catch(e){machines=[]}
+  machines.forEach(m=>{m.running=false;m.startedAt=null;m.elapsedBefore=0;m.lapMark=0;m.laps=m.laps||[];m.cycles=m.cycles||[]});
+  if(!machines.length)addMachine();
+  activeId=machines[0]?.id||null;render();
+}
+function addMachine(){
+  const id="M"+Date.now()+Math.random().toString(16).slice(2,6);
+  machines.push({id,name:"Mesin "+(machines.length+1),process:"",operator:"",allowance:10,ng:0,cycles:[],laps:[],running:false,startedAt:null,elapsedBefore:0,lapMark:0});
+  activeId=id;render();save();
+}
+function getMachine(id){return machines.find(m=>m.id===id)}
+function start(m){if(m.running)return;m.running=true;m.startedAt=now();activeId=m.id;save();render()}
+function stop(m){
+  if(!m.running)return;
+  const total=elapsed(m);
+  m.running=false;m.startedAt=null;m.elapsedBefore=0;
+  if(total>0){m.cycles.push({no:m.cycles.length+1,ct:total,date:new Date().toISOString(),laps:[...m.laps]});}
+  m.laps=[];m.lapMark=0;save();render();
+}
+function lap(m){
+  if(!m.running)return;
+  const t=elapsed(m), duration=t-m.lapMark;
+  m.laps.push({no:m.laps.length+1,ct:duration,total:t});
+  m.lapMark=t;save();render();
+}
+function metrics(m){
+  const a=m.cycles.map(c=>c.ct);const avg=a.length?a.reduce((x,y)=>x+y,0)/a.length:0;
+  const min=a.length?Math.min(...a):0,max=a.length?Math.max(...a):0;
+  const allowance=Math.max(0,Number(m.allowance)||0)/100;
+  const st=avg*(1+allowance);
+  return {avg,min,max,st,uph:st?3600/st:0,count:a.length};
+}
+function render(){
+  $("machines").innerHTML="";
+  machines.forEach(m=>{
+    const x=metrics(m),card=document.createElement("article");
+    card.className="machine"+(m.id===activeId?" active":"");card.dataset.id=m.id;
+    card.innerHTML=`
+      <div class="machine-head"><div><h2>${esc(m.name)}</h2><div class="sub">${esc(m.process||"Belum ada nama proses")}</div></div><span class="pill">${m.cycles.length} cycle</span></div>
+      <div class="time" data-clock="${m.id}">${fmt(elapsed(m))} s</div>
+      <div class="controls">
+        <button class="primary" data-action="start" ${m.running?"disabled":""}>START</button>
+        <button class="red" data-action="stop" ${!m.running?"disabled":""}>STOP</button>
+        <button class="green" data-action="lap" ${!m.running?"disabled":""}>LAP</button>
+        <button data-action="reset" ${m.running?"disabled":""}>RESET</button>
+      </div>
+      <div class="stats">
+        <div class="stat"><b>${fmt(x.avg)}</b><span>Average CT (s)</span></div>
+        <div class="stat"><b>${fmt(x.min)}</b><span>Min CT (s)</span></div>
+        <div class="stat"><b>${fmt(x.max)}</b><span>Max CT (s)</span></div>
+      </div>
+      <div class="machine-fields">
+        <div><label>NAMA MESIN</label><input data-field="name" value="${attr(m.name)}"></div>
+        <div><label>SOP / PROSES</label><input data-field="process" value="${attr(m.process)}"></div>
+        <div><label>OPERATOR</label><input data-field="operator" value="${attr(m.operator)}"></div>
+        <div><label>ALLOWANCE (%)</label><input type="number" min="0" max="100" data-field="allowance" value="${Number(m.allowance)||0}"></div>
+        <div><label>JUMLAH NG</label><input type="number" min="0" data-field="ng" value="${Number(m.ng)||0}"></div>
+        <div><label>STANDARD TIME (s)</label><input value="${fmt(x.st)}" disabled></div>
+        <div class="wide"><label>CAPACITY 1 MACHINE (UPH)</label><input value="${fmt(x.uph)}" disabled></div>
+      </div>
+      <div class="table-wrap"><table><thead><tr><th>Cycle</th>${m.cycles.map(c=>`<th>${c.no}</th>`).join("")||"<th>Belum ada data</th>"}</tr></thead><tbody><tr><td>CT (s)</td>${m.cycles.map(c=>`<td>${fmt(c.ct)}</td>`).join("")||"<td>—</td>"}</tr></tbody></table></div>
+      <div class="sub" style="margin-top:8px">LAP terakhir: ${m.laps.length?m.laps.map(l=>"#"+l.no+" "+fmt(l.ct)+"s").join(" · "):"Belum ada lap aktif"}</div>
+      <div style="display:flex;justify-content:flex-end;margin-top:10px"><button data-action="delete">Hapus mesin</button></div>`;
+    card.addEventListener("click",e=>{if(!e.target.closest("button")&&!e.target.matches("input")){activeId=m.id;render()}});
+    card.querySelectorAll("button").forEach(b=>b.addEventListener("click",e=>{
+      e.stopPropagation();activeId=m.id;
+      const a=b.dataset.action;
+      if(a==="start")start(m);
+      if(a==="stop")stop(m);
+      if(a==="lap")lap(m);
+      if(a==="reset"){m.elapsedBefore=0;m.lapMark=0;m.laps=[];save();render()}
+      if(a==="delete"){if(m.running)stop(m);machines=machines.filter(z=>z.id!==m.id);if(!machines.length)addMachine();else{activeId=machines[0].id;save();render()}}
+    }));
+    card.querySelectorAll("input[data-field]").forEach(inp=>inp.addEventListener("change",()=>{
+      const k=inp.dataset.field;m[k]=k==="allowance"||k==="ng"?Number(inp.value):inp.value;save();render();
+    }));
+    $("machines").appendChild(card);
+  });
+  renderSummary();
+}
+function renderSummary(){
+ const body=$("summaryTable").querySelector("tbody");body.innerHTML="";
+ machines.forEach(m=>{const x=metrics(m),tr=document.createElement("tr");tr.innerHTML=`<td>${esc(m.name)}</td><td>${esc(m.process)}</td><td>${x.count}</td><td>${fmt(x.avg)}</td><td>${fmt(x.min)}</td><td>${fmt(x.max)}</td><td>${Number(m.ng)||0}</td><td>${(x.count+Number(m.ng))?fmt(Number(m.ng)/(x.count+Number(m.ng))*100):"0.00"}%</td><td>${Number(m.allowance)||0}%</td><td>${fmt(x.st)}</td><td>${fmt(x.uph)}</td>`;body.appendChild(tr)});
+}
+function esc(s){return String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
+function attr(s){return esc(s).replace(/`/g,"&#96;")}
+$("addMachine").onclick=addMachine;
+["line","model","observer"].forEach(id=>$(id).addEventListener("change",save));
+$("clearBtn").onclick=()=>{if(confirm("Hapus seluruh mesin dan data pengamatan?")){localStorage.removeItem(STORE_KEY);machines=[];addMachine()}};
+document.addEventListener("keydown",e=>{
+ if(e.code==="Space"&&!["INPUT","TEXTAREA"].includes(document.activeElement.tagName)){
+   e.preventDefault();const m=getMachine(activeId);if(m){m.running?stop(m):start(m)}
+ }
+});
+setInterval(()=>{
+ machines.filter(m=>m.running).forEach(m=>{const el=document.querySelector(`[data-clock="${m.id}"]`);if(el)el.textContent=fmt(elapsed(m))+" s"});
+},50);
+
+$("exportBtn").onclick=()=>{
+ if(!machines.some(m=>m.cycles.length)){alert("Belum ada data cycle untuk diekspor.");return}
+ if(typeof XLSX==="undefined"){alert("Library Excel belum termuat. Periksa koneksi internet lalu refresh halaman.");return}
+ const wb=XLSX.utils.book_new();
+ const meta=[["Line",$("line").value],["Model",$("model").value],["Observer",$("observer").value],["Tanggal Export",new Date().toLocaleString("id-ID")]];
+ const summary=[["Mesin","SOP / Proses","Operator","Jumlah Cycle","Average CT (s)","Min CT (s)","Max CT (s)","NG","NG Rate (%)","Allowance (%)","Standard Time (s)","Capacity 1 Machine (UPH)"]];
+ machines.forEach(m=>{const x=metrics(m);summary.push([m.name,m.process,m.operator,x.count,x.avg,x.min,x.max,Number(m.ng)||0,(x.count+Number(m.ng))?Number(m.ng)/(x.count+Number(m.ng))*100:0,Number(m.allowance)||0,x.st,x.uph])});
+ const cycles=[["Mesin","SOP / Proses","Operator","Cycle No.","CT (s)","Tanggal"]];
+ const laps=[["Mesin","SOP / Proses","Cycle No.","LAP No.","LAP CT (s)","Elapsed Total (s)"]];
+ machines.forEach(m=>m.cycles.forEach(c=>{cycles.push([m.name,m.process,m.operator,c.no,c.ct,c.date]);(c.laps||[]).forEach(l=>laps.push([m.name,m.process,c.no,l.no,l.ct,l.total]))}));
+ const ws1=XLSX.utils.aoa_to_sheet([...meta,[],...summary]);const ws2=XLSX.utils.aoa_to_sheet(cycles);const ws3=XLSX.utils.aoa_to_sheet(laps);
+ [ws1,ws2,ws3].forEach(ws=>{ws["!cols"]=Array.from({length:Math.max(...Object.values(ws).filter(v=>v&&v.v!==undefined).map(v=>v.s?.length||12),12)},()=>({wch:18}))});
+ XLSX.utils.book_append_sheet(wb,ws1,"Summary");
+ XLSX.utils.book_append_sheet(wb,ws2,"Detail Cycle");
+ XLSX.utils.book_append_sheet(wb,ws3,"Detail LAP");
+ const filename=`Time_Study_${($("line").value||"Line").replace(/\W+/g,"_")}_${new Date().toISOString().slice(0,10)}.xlsx`;
+ XLSX.writeFile(wb,filename);
+};
+load();
+</script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx-js-style@1.2.0/dist/xlsx.min.js"></script>
+</body>
+</html>
